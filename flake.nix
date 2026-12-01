@@ -135,6 +135,7 @@
         koch-chorcy = import ./nix/koch/vms/chorcy.nix { inherit inputs; };
         koch-grocy = import ./nix/koch/vms/grocy.nix { inherit inputs; };
         koch-immich = import ./nix/koch/vms/immich.nix { inherit inputs; };
+        koch-jellyfin = import ./nix/koch/vms/jellyfin.nix { inherit inputs; };
         koch-syncthing = import ./nix/koch/vms/syncthing.nix { inherit inputs; };
         koch-git = import ./nix/koch/vms/git.nix { inherit inputs; };
         koch-knot = import ./nix/koch/vms/knot.nix { inherit inputs; };

@@ -1,6 +1,6 @@
 # System configuration for koch (NAS)
 #
-# Services: Immich, Grocy, Tailscale, NFS, SMART, btrfs scrub, B2 backups, Grafana Alloy, GoClaw
+# Services: Immich, Jellyfin, Grocy, Tailscale, NFS, SMART, btrfs scrub, B2 backups, Grafana Alloy, GoClaw
 # No GUI — headless server managed via SSH and Tailscale
 
 {
@@ -107,6 +107,10 @@ in
   # The guest disk carries SQLite and the media cache. Never start it on
   # Koch's root filesystem if the Btrfs state-store isn't mounted.
   systemd.services.koch-vm-vaultarr.unitConfig.RequiresMountsFor = [ "/data/state-store" ];
+  systemd.services.koch-vm-jellyfin.unitConfig.RequiresMountsFor = [
+    "/data/state-store"
+    "/data/media"
+  ];
 
   # ---------------------------------------------------------------------------
   # DNSControl - a oneshot used by services that have names to run dnscontrol
@@ -122,6 +126,7 @@ in
 
         D("brians.skin", REG_NONE, DnsProvider(DSP_DESEC), NO_PURGE,
           A("immich.koch", "100.113.219.76"),
+          A("jellyfin.koch", "100.113.219.76"),
           A("grocy.koch", "100.113.219.76"),
           A("chorcy.koch", "100.113.219.76"),
           A("${lib.removeSuffix ".brians.skin" vaultarr.domain}", "100.113.219.76"),
@@ -199,6 +204,12 @@ in
           service = "vaultarr";
           tls.certResolver = "desec";
         };
+        jellyfin = {
+          rule = "Host(`jellyfin.koch.brians.skin`)";
+          entryPoints = [ "websecure" ];
+          service = "jellyfin";
+          tls.certResolver = "desec";
+        };
         immich = {
           rule = "Host(`immich.koch.brians.skin`)";
           service = "immich";
@@ -207,6 +218,7 @@ in
       };
       services = {
         immich.loadBalancer.servers = [ { url = "http://localhost:2283"; } ];
+        jellyfin.loadBalancer.servers = [ { url = "http://127.0.0.1:8096"; } ];
         grocy.loadBalancer.servers = [ { url = "http://localhost:2383"; } ];
         chorcy.loadBalancer.servers = [ { url = "http://localhost:2483"; } ];
         vaultarr.loadBalancer.servers = [ { url = "http://127.0.0.1:${toString vaultarr.hostPort}"; } ];

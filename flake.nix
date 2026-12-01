@@ -128,6 +128,10 @@
           ];
         };
         # Per-service micro VMs run as rootless QEMU/KVM units on koch.
+        koch-vaultarr = import ./nix/koch/vms/vaultarr.nix {
+          inherit inputs;
+          settings = import ./nix/koch/vms/vaultarr-settings.nix;
+        };
         koch-chorcy = import ./nix/koch/vms/chorcy.nix { inherit inputs; };
         koch-grocy = import ./nix/koch/vms/grocy.nix { inherit inputs; };
         koch-immich = import ./nix/koch/vms/immich.nix { inherit inputs; };

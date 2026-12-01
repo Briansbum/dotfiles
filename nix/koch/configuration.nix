@@ -12,6 +12,7 @@
 }:
 
 let
+  vaultarr = import ./vms/vaultarr-settings.nix;
   # VM flakes expose Alloy fragments through koch-vm.monitoring.partials.
   # Discover koch-* configurations rather than maintaining a second registry.
   serviceVmNames = lib.filter (lib.hasPrefix "koch-") (builtins.attrNames inputs.self.nixosConfigurations);
@@ -103,6 +104,10 @@ in
   services.resolved.enable = true;
   services.avahi.enable = true;
 
+  # The guest disk carries SQLite and the media cache. Never start it on
+  # Koch's root filesystem if the Btrfs state-store isn't mounted.
+  systemd.services.koch-vm-vaultarr.unitConfig.RequiresMountsFor = [ "/data/state-store" ];
+
   # ---------------------------------------------------------------------------
   # DNSControl - a oneshot used by services that have names to run dnscontrol
   # ---------------------------------------------------------------------------
@@ -119,6 +124,7 @@ in
           A("immich.koch", "100.113.219.76"),
           A("grocy.koch", "100.113.219.76"),
           A("chorcy.koch", "100.113.219.76"),
+          A("${lib.removeSuffix ".brians.skin" vaultarr.domain}", "100.113.219.76"),
           A("git.koch", "100.113.219.76"),
         );
       '';
@@ -187,6 +193,12 @@ in
           service = "grocy";
           tls.certResolver = "desec";
         };
+        vaultarr = {
+          rule = "Host(`${vaultarr.domain}`)";
+          entryPoints = [ "websecure" ];
+          service = "vaultarr";
+          tls.certResolver = "desec";
+        };
         immich = {
           rule = "Host(`immich.koch.brians.skin`)";
           service = "immich";
@@ -197,6 +209,7 @@ in
         immich.loadBalancer.servers = [ { url = "http://localhost:2283"; } ];
         grocy.loadBalancer.servers = [ { url = "http://localhost:2383"; } ];
         chorcy.loadBalancer.servers = [ { url = "http://localhost:2483"; } ];
+        vaultarr.loadBalancer.servers = [ { url = "http://127.0.0.1:${toString vaultarr.hostPort}"; } ];
       };
     };
   };
@@ -272,6 +285,7 @@ in
     "Z /data/grocy/data    0750 alex   users     -"
     "d /data/state-store   0755 alex   users  -"
     "d /data/media         0755 alex   users  -"
+    "d ${vaultarr.imageDirectory} 0700 alex users -"
   ];
 
   # ---------------------------------------------------------------------------

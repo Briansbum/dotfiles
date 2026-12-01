@@ -7,6 +7,7 @@ let
   systems = flake.nixosConfigurations;
   grocy = systems.koch-grocy.config;
   syncthing = systems.koch-syncthing.config;
+  vaultarr = systems.koch-vaultarr.config;
   disabled = (systems.koch-grocy.extendModules {
     modules = [ { koch-vm.backup.enable = false; } ];
   }).config;
@@ -50,7 +51,17 @@ let
     noDirectMarker = syncthing.koch-vm.backup.freshnessFile == null;
     disabledMount = !(disabled.virtualisation.sharedDirectories ? application-backup);
     disabledProducer = !(disabled.systemd.timers ? grocy-backup);
-    jobs = builtins.attrNames jobs == [ "koch-vm-grocy" "koch-vm-syncthing" ];
+    vaultarrStaging = vaultarr.virtualisation.sharedDirectories.application-backup.source == "/data/backups/vms/vaultarr"
+      && vaultarr.systemd.timers ? vaultarr-backup;
+    vaultarrStateOnPool = host.fileSystems."/data/state-store".fsType == "btrfs"
+      && host.systemd.services.koch-vm-vaultarr.environment.NIX_DISK_IMAGE == "/data/state-store/vm/vaultarr/disk.qcow2"
+      && builtins.elem "/data/state-store" host.systemd.services.koch-vm-vaultarr.unitConfig.RequiresMountsFor;
+    vaultarrLocalImage = let share = vaultarr.virtualisation.sharedDirectories.vaultarr-images;
+      in share.source == "/data/state-store/vm/vaultarr/images"
+        && !share.writable
+        && vaultarr.virtualisation.oci-containers.containers.vaultarr.pull == "never"
+        && builtins.elem share.target vaultarr.systemd.services.docker-vaultarr.unitConfig.RequiresMountsFor;
+    jobs = builtins.attrNames jobs == [ "koch-vm-grocy" "koch-vm-syncthing" "koch-vm-vaultarr" ];
     noPrune = lib.all (job: job.pruneOpts == [ ] && !job.initialize) (builtins.attrValues jobs);
     productionTransport = systems.koch.config.koch-vm-backups.enable
       && systems.koch.config.koch-vm-backups.repository == "b2:koch-vm-backups:koch-vms"
@@ -72,7 +83,7 @@ let
     missingSecretsRejected = lib.any (a: !a.assertion) invalid.assertions;
     rootSourceRejected = lib.any (a: !a.assertion) invalidPaths.assertions;
     validHost = lib.all (a: a.assertion) host.assertions;
-    validGuest = lib.all (a: a.assertion) grocy.assertions;
+    validGuests = lib.all (a: a.assertion) (grocy.assertions ++ vaultarr.assertions);
     renderedTransport = lib.hasInfix "restic" host.systemd.units."restic-backups-koch-vm-grocy.service".text;
   };
 in

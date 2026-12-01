@@ -1,0 +1,14 @@
+prometheus.exporter.blackbox "vaultarr" {
+  config = "modules:\n  http_health:\n    prober: http\n    timeout: 5s\n    http:\n      valid_status_codes: [200]\n"
+
+  target {
+    name    = "vaultarr-health"
+    address = "http://127.0.0.1:2583/health"
+    module  = "http_health"
+  }
+}
+
+prometheus.scrape "blackbox_vaultarr" {
+  targets    = prometheus.exporter.blackbox.vaultarr.targets
+  forward_to = [prometheus.relabel.add_host.receiver]
+}

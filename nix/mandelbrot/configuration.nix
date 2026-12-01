@@ -23,6 +23,15 @@ let
   GPUOffloadApp = pkg: desktopName: patchDesktop pkg desktopName "^Exec=" "Exec=nvidia-offload ";
   
   user = "alex";
+  kochPinentry = pkgs.writeShellScript "koch-pinentry" ''
+    # Match exec may run with redirected stdin. Find the actual terminal
+    # device, since the background agent can't open its own /dev/tty.
+    read -r tty_name < <(${pkgs.procps}/bin/ps -p "$$" -o tty=)
+    if [[ -n "$tty_name" && -c "/dev/$tty_name" ]]; then
+      GPG_TTY="/dev/$tty_name" PINENTRY_USER_DATA=curses \
+        ${pkgs.gnupg}/bin/gpg-connect-agent --quiet updatestartuptty /bye >/dev/null 2>&1
+    fi
+  '';
 in
 {
   nix.settings = {
@@ -160,6 +169,12 @@ in
     );
   };
 
+  # Run after the generic GnuPG SSH hook so that only koch opts into curses.
+  programs.ssh.extraConfig = lib.mkAfter ''
+    Match host koch,koch.tuxedo-burbot.ts.net exec "${kochPinentry}"
+    Match all
+  '';
+
   # NOTE: `gcr` was removed upstream; pinentry-gnome3 links against and
   # registers the org.gnome.keyring D-Bus prompter service from gcr_3.
   services.dbus.packages = [ pkgs.gcr_3 ];
@@ -279,7 +294,19 @@ in
   };
 
   security.rtkit.enable = true;
-  security.polkit.enable = true;
+  security.polkit = {
+    enable = true;
+    # The socket-activated gpg-agent runs outside the local seat session.
+    extraConfig = ''
+      polkit.addRule(function(action, subject) {
+        if (subject.user === ${builtins.toJSON user} &&
+            (action.id === "org.debian.pcsc-lite.access_pcsc" ||
+             action.id === "org.debian.pcsc-lite.access_card")) {
+          return polkit.Result.YES;
+        }
+      });
+    '';
+  };
   services.pipewire = {
     enable = true;
     pulse.enable = true;

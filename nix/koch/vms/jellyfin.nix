@@ -51,7 +51,9 @@ import ./mk-service-vm.nix {
         };
       };
       boot.kernelModules = [ "fuse" ];
-      systemd.tmpfiles.rules = [ "d /mnt/vaultarr 0755 root root -" ];
+      # Vaultarr sends absolute paths to Jellyfin for targeted refreshes.
+      # Match its /media prefix without changing the separate /data/media share.
+      systemd.tmpfiles.rules = [ "d /media 0755 root root -" ];
       systemd.services.vaultarr-library-mount = {
         description = "Mount Vaultarr's playable library for Jellyfin";
         wantedBy = [ "multi-user.target" ];
@@ -70,7 +72,7 @@ import ./mk-service-vm.nix {
         script = ''
           RCLONE_WEBDAV_PASS=$(${rclone} obscure - < ${library.credentialMount}/password)
           export RCLONE_WEBDAV_PASS
-          exec ${rclone} mount :webdav: /mnt/vaultarr --config /dev/null \
+          exec ${rclone} mount :webdav: /media --config /dev/null \
             --webdav-url http://10.0.2.2:${toString library.port}/ --webdav-user jellyfin \
             --read-only --allow-other --dir-cache-time 30s --vfs-cache-mode off
         '';

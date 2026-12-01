@@ -30,14 +30,22 @@ Transcoding is CPU-only; no GPU is passed to the guest.
 
 ## Vaultarr libraries and Webhook
 
-Add `/mnt/vaultarr/movies` and `/mnt/vaultarr/shows` as separate Jellyfin
-libraries. The Jellyfin guest mounts them read-only over authenticated WebDAV;
+After deploying Koch, go to **Dashboard → Libraries → Add Media Library** in
+Jellyfin. Add a **Movies** library at `/media/movies` and a **Shows** library
+at `/media/shows`. Use the individual folders rather than `/media` itself.
+The `/media` prefix matches Vaultarr's absolute paths for targeted refreshes;
+it is separate from Koch's local-media share at `/data/media`. If you already
+added libraries under `/mnt/vaultarr`, update their folder paths.
+
+The Jellyfin guest mounts the library read-only over authenticated WebDAV;
 Vaultarr resolves the symlinks on its own VM, where its FUSE mount is available.
-Koch forwards the WebDAV port on loopback only, not on the LAN or tailnet. No
-files need copying, and the raw cache and app database are not exported.
-Vaultarr must have a working FUSE mount before adding or scanning these libraries.
-Disable real-time monitoring for these libraries and let Vaultarr trigger
-refreshes once it is connected to Jellyfin.
+Koch forwards the WebDAV port on loopback only. The raw cache and app database
+are not exported. Vaultarr must have a working FUSE mount and some titles
+available before testing playback.
+
+Turn off real-time monitoring, loudness analysis, chapter image and trickplay
+extraction for these libraries. Let Vaultarr trigger targeted refreshes once
+it is connected to Jellyfin.
 
 The official **Webhook** plugin is installed by Nix at service startup. Its
 destination and events are not configured automatically. Set those in

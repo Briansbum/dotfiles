@@ -39,8 +39,11 @@ The guest's sparse disk is `/data/state-store/vm/vaultarr/disk.qcow2`, on
 Koch's main Btrfs pool (`@state-store`). The VM requires that mount. Both
 `/var/lib/vaultarr/data` (SQLite and application state) and
 `/var/lib/vaultarr/media` (FUSE and media cache) are inside that disk, not on
-Koch's root filesystem. The FUSE mount is private to the guest/container;
-this does not export a library to Plex or NFS.
+Koch's root filesystem. The container and its guest share the `/media` mount
+so the FUSE-backed library symlinks resolve inside the Vaultarr guest. A
+password-protected, read-only WebDAV service forwards only to Koch's loopback
+port `2584` and serves `movies` and `shows` to the Jellyfin guest. It does not
+export the raw cache or the database, and the library is not exported over NFS.
 
 The guest takes an online SQLite snapshot and stages it with the generated
 session signing key under `/data/backups/vms/vaultarr` on Koch. The regular

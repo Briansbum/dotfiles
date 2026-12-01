@@ -104,13 +104,38 @@ in
   services.resolved.enable = true;
   services.avahi.enable = true;
 
-  # The guest disk carries SQLite and the media cache. Never start it on
-  # Koch's root filesystem if the Btrfs state-store isn't mounted.
-  systemd.services.koch-vm-vaultarr.unitConfig.RequiresMountsFor = [ "/data/state-store" ];
-  systemd.services.koch-vm-jellyfin.unitConfig.RequiresMountsFor = [
-    "/data/state-store"
-    "/data/media"
-  ];
+  # Only the two media guests receive this credential via read-only shares.
+  systemd.services.koch-vaultarr-library-credential = {
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      User = "alex";
+      Group = "users";
+      StateDirectory = baseNameOf vaultarr.library.credentialDirectory;
+      StateDirectoryMode = "0700";
+      UMask = "0077";
+    };
+    script = ''
+      cd "$STATE_DIRECTORY"
+      if [ ! -s password ]; then
+        tmp=$(mktemp ./password.XXXXXXXX)
+        trap 'rm -f "$tmp"' EXIT
+        ${pkgs.openssl}/bin/openssl rand -hex 32 > "$tmp"
+        mv "$tmp" password
+      fi
+    '';
+  };
+  # Keep the VM disks and library sources on the mounted Btrfs volumes.
+  systemd.services.koch-vm-vaultarr = {
+    requires = [ "koch-vaultarr-library-credential.service" ];
+    after = [ "koch-vaultarr-library-credential.service" ];
+    unitConfig.RequiresMountsFor = [ "/data/state-store" ];
+  };
+  systemd.services.koch-vm-jellyfin = {
+    requires = [ "koch-vaultarr-library-credential.service" ];
+    after = [ "koch-vaultarr-library-credential.service" ];
+    unitConfig.RequiresMountsFor = [ "/data/state-store" "/data/media" "/data/photos" ];
+  };
 
   # ---------------------------------------------------------------------------
   # DNSControl - a oneshot used by services that have names to run dnscontrol

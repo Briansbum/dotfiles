@@ -13,6 +13,7 @@ import ./mk-service-vm.nix {
       }:
       let
         state = "/var/lib/vaultarr";
+        inherit (settings) library;
         image = "vaultarr-local:${settings.revision}";
         imageMount = "/mnt/vaultarr-images";
         imageArchive = "${imageMount}/vaultarr-${settings.revision}.tar.gz";
@@ -30,6 +31,7 @@ import ./mk-service-vm.nix {
               guestPort = 4000;
               inherit (settings) hostPort;
             }
+            { guestPort = library.port; } # Loopback on Koch, no Traefik route.
           ];
           backup.requiredMounts = [ "/data" ];
           monitoring.partials = [ ./monitoring/vaultarr.alloy ];
@@ -56,7 +58,7 @@ import ./mk-service-vm.nix {
             ports = [ "4000:4000" ];
             volumes = [
               "${state}/data:/data"
-              "${state}/media:/media"
+              "/media:/media:rshared"
             ];
             devices = [ "/dev/fuse:/dev/fuse" ];
             capabilities.SYS_ADMIN = true;
@@ -68,7 +70,63 @@ import ./mk-service-vm.nix {
           target = imageMount;
           writable = false;
         };
+        virtualisation.sharedDirectories.library-credential = {
+          source = library.credentialDirectory;
+          target = library.credentialMount;
+          writable = false;
+        };
+
+        # Keep the existing media files on the guest disk. The bind provides
+        # the same absolute paths as the container's library symlink targets;
+        # rshared lets the container's .fuse submount propagate back here.
+        systemd.services.vaultarr-media-bind = {
+          after = [ "systemd-tmpfiles-setup.service" ];
+          path = [ pkgs.util-linux ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            if ! mountpoint -q /media; then
+              mount --bind ${state}/media /media
+            fi
+            mount --make-rshared /media
+          '';
+        };
+        systemd.services.vaultarr-library = {
+          description = "Read-only WebDAV export of Vaultarr's playable library";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "docker-vaultarr.service" ];
+          after = [ "docker-vaultarr.service" ];
+          unitConfig.RequiresMountsFor = [ library.credentialMount ];
+          serviceConfig = {
+            User = "vaultarr-library";
+            Group = "vaultarr-media";
+            LoadCredential = "password:${library.credentialMount}/password";
+            InaccessiblePaths = [ "${state}/data" ];
+            NoNewPrivileges = true;
+            Restart = "on-failure";
+            RestartSec = "10s";
+          };
+          script = ''
+            ${pkgs.util-linux}/bin/mountpoint -q /media/.fuse
+            export RCLONE_PASS="$(<"$CREDENTIALS_DIRECTORY/password")"
+            exec ${lib.getExe pkgs.rclone} serve webdav /media --config /dev/null \
+              --addr :${toString library.port} --user jellyfin --read-only --copy-links \
+              --dir-cache-time 30s --filter '+ /movies/**' --filter '+ /shows/**' --filter '- **'
+          '';
+        };
+        users.groups.vaultarr-media.gid = 2000;
+        users.users.vaultarr-library = {
+          isSystemUser = true;
+          # Match the image user so even owner-only downloads can be served.
+          uid = 2000;
+          group = "vaultarr-media";
+        };
+
         systemd.services.docker-vaultarr = {
+          requires = [ "vaultarr-media-bind.service" ];
+          after = [ "vaultarr-media-bind.service" ];
           unitConfig.RequiresMountsFor = [ imageMount ];
           serviceConfig.ExecStartPre = lib.mkBefore [
             (pkgs.writeShellScript "load-vaultarr-image" ''
@@ -86,6 +144,7 @@ import ./mk-service-vm.nix {
           ];
         };
         systemd.tmpfiles.rules = [
+          "d /media 0755 root root -"
           "d ${state} 0755 root root -"
           "d ${state}/data 0700 2000 2000 -"
           "d ${state}/media 0750 2000 2000 -"

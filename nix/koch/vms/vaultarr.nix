@@ -14,9 +14,9 @@ import ./mk-service-vm.nix {
       let
         state = "/var/lib/vaultarr";
         inherit (settings) library;
-        image = "vaultarr-local:${settings.revision}";
+        image = "vaultarr-local:${settings.imageTag}";
         imageMount = "/mnt/vaultarr-images";
-        imageArchive = "${imageMount}/vaultarr-${settings.revision}.tar.gz";
+        imageArchive = "${imageMount}/vaultarr-${settings.imageTag}.tar.gz";
         docker = "${config.virtualisation.docker.package}/bin/docker";
         backupDir = lib.escapeShellArg config.koch-vm.backup.directory;
       in

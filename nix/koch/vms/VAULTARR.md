@@ -13,23 +13,30 @@ signed-in browser. The revision and expected SHA-256 are in
 
 <https://code.jamey.stream/jamey/vaultarr/archive/3d95e672ca44e966ead67a1824d92703397b184e.tar.gz>
 
-On an x86_64 machine with Docker and Nix, build the image and export it:
+On Mandelbrot, from the dotfiles root, build and stage with:
 
 ```bash
-bash nix/koch/vms/build-vaultarr-image.sh /path/to/source.tar.gz ./vaultarr-images
+bash nix/koch/vms/build-vaultarr-image.sh
+bash nix/koch/vms/stage-vaultarr-image.sh
 ```
 
-Stage the resulting `vaultarr-<revision>.tar.gz` on Koch under
-`/data/state-store/vm/vaultarr/images`, owned by `alex:users` (directory mode
-`0700`, archive mode `0600`). If copying from another machine, copy to a
-temporary filename in that directory and rename it only once the transfer
-finishes. Verify `/data/state-store` is mounted before creating the directory
-or copying the archive.
+The build defaults to `~/devel/vaultarr-source-<revision>.tar.gz` and writes
+`vaultarr-<imageTag>.tar.gz` under `~/devel/vaultarr-images`. You can also pass
+`SOURCE.tar.gz OUTPUT_DIRECTORY` explicitly. Run the builder with a Docker
+socket you can access (`DOCKER_HOST` for rootless Docker). It verifies the
+upstream archive and applies `vaultarr-jellyfin-auth.patch` to a temporary copy.
+The patch uses the standard `Authorization` header for Jellyfin 12 and leaves
+Emby's authentication unchanged. The vendored working tree is not modified.
 
-The guest mounts the directory read-only, loads the image when the selected
-revision is not already cached, and never pulls from a registry. When updating,
-change the revision and source hash together and stage the new archive before
-switching Koch. Keep the previous archive for rollback. On first boot check
+The staging script verifies Mandelbrot's `/mnt/state-store` is Koch's NFS
+export, then checks and publishes the archive to
+`/data/state-store/vm/vaultarr/images` without overwriting an existing build.
+Pass the image output directory as its first argument if you changed it.
+
+**Stage before deploying Koch.** The guest loads the selected image by
+`imageTag` and never pulls from a registry. When changing the source, update the
+revision and source hash together. Bump the `imageTag` suffix when changing the
+local patch so the running guest doesn't reuse a cached image. On first boot check
 `journalctl -u koch-vm-vaultarr` and `curl -fsS http://127.0.0.1:2583/health`
 on Koch, then verify TLS and password login over the tailnet.
 

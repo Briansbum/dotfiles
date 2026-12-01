@@ -2,18 +2,18 @@
 # Build and package the pinned Vaultarr source for the Koch VM.
 set -euo pipefail
 
-if [[ $# != 2 ]]; then
-  echo "Usage: bash $0 SOURCE.tar.gz OUTPUT_DIRECTORY" >&2
-  exit 2
-fi
-
-settings=$(dirname "${BASH_SOURCE[0]}")/vaultarr-settings.nix
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+settings="$here/vaultarr-settings.nix"
 revision=$(nix eval --raw --file "$settings" revision)
+image_tag=$(nix eval --raw --file "$settings" imageTag)
 source_sha256=$(nix eval --raw --file "$settings" sourceSha256)
-src=$1
-out=$2
-image="vaultarr-local:$revision"
-archive="$out/vaultarr-$revision.tar.gz"
+case $# in
+  0) src="$HOME/devel/vaultarr-source-$revision.tar.gz"; out="$HOME/devel/vaultarr-images" ;;
+  2) src=$1; out=$2 ;;
+  *) echo "Usage: bash $0 [SOURCE.tar.gz OUTPUT_DIRECTORY]" >&2; exit 2 ;;
+esac
+image="vaultarr-local:$image_tag"
+archive="$out/vaultarr-$image_tag.tar.gz"
 
 actual=$(sha256sum < "$src")
 if [[ ${actual%% *} != "$source_sha256" ]]; then
@@ -34,7 +34,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tar --extract --gzip --file "$src" --directory "$work" --strip-components=1
+tar --extract --gzip --file "$src" --directory "$work" --strip-components=1 --no-same-owner
+patch --batch --forward --fuzz=0 -d "$work" -p1 < "$here/vaultarr-jellyfin-auth.patch"
 # Upstream's Dockerfile copies these build metadata files into the release.
 printf '%s\n' "$revision" > "$work/GIT_SHA"
 printf '%s\n' main > "$work/GIT_BRANCH"

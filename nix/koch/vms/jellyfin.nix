@@ -70,7 +70,7 @@ import ./mk-service-vm.nix {
         # Run in the guest's mount namespace so Jellyfin sees the FUSE mount.
         # 10.0.2.2 is QEMU user networking's alias for the host loopback.
         script = ''
-          RCLONE_WEBDAV_PASS=$(${rclone} obscure - < ${library.credentialMount}/password)
+          RCLONE_WEBDAV_PASS=$(${rclone} --config /dev/null obscure - < ${library.credentialMount}/password)
           export RCLONE_WEBDAV_PASS
           exec ${rclone} mount :webdav: /media --config /dev/null \
             --webdav-url http://10.0.2.2:${toString library.port}/ --webdav-user jellyfin \

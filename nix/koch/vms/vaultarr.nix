@@ -91,6 +91,12 @@ import ./mk-service-vm.nix {
               mount --bind ${state}/media /media
             fi
             mount --make-rshared /media
+            # Publish both library roots even before Vaultarr has any titles.
+            for dir in /media/movies /media/shows; do
+              if [ ! -d "$dir" ]; then
+                install -d -m 0750 -o 2000 -g 2000 "$dir"
+              fi
+            done
           '';
         };
         systemd.services.vaultarr-library = {

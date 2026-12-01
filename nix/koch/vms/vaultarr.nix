@@ -13,6 +13,8 @@ import ./mk-service-vm.nix {
       }:
       let
         state = "/var/lib/vaultarr";
+        mediaMount = "/mnt/vaultarr-media";
+        mediaDrive = "vaultarr-media";
         inherit (settings) library;
         image = "vaultarr-local:${settings.imageTag}";
         imageMount = "/mnt/vaultarr-images";
@@ -23,8 +25,7 @@ import ./mk-service-vm.nix {
       {
         koch-vm = {
           memory = 4096;
-          # Sparse disk on Koch's Btrfs pool. Leave room for the default
-          # 100 GiB media cache, image layers, and temporary transcodes.
+          # Keep the existing system disk for state, image layers and transcodes.
           diskSize = 262144;
           ports = [
             {
@@ -47,6 +48,8 @@ import ./mk-service-vm.nix {
             environment = {
               DATABASE_PATH = "/data/vaultarr.db";
               MEDIA_BASE_PATH = "/media";
+              # This release moves to an empty cache; forget old cache counters.
+              VAULTARR_RESET_DISK_CACHE_ON_UPGRADE = "true";
               PHX_HOST = settings.domain;
               PHX_SCHEME = "https";
               PHX_SERVER = "true";
@@ -76,19 +79,41 @@ import ./mk-service-vm.nix {
           writable = false;
         };
 
-        # Keep the existing media files on the guest disk. The bind provides
-        # the same absolute paths as the container's library symlink targets;
-        # rshared lets the container's .fuse submount propagate back here.
+        # A block device keeps cache hole punching and guest UID/GID semantics
+        # on ext4 while putting the actual storage on Koch's Btrfs pool.
+        virtualisation.qemu.drives = [ {
+          name = mediaDrive;
+          file = lib.escapeShellArg settings.mediaDisk;
+          driveExtraOpts = { format = "raw"; discard = "unmap"; werror = "report"; };
+          deviceExtraOpts.serial = mediaDrive;
+        } ];
+        virtualisation.fileSystems.${mediaMount} = {
+          device = "/dev/disk/by-id/virtio-${mediaDrive}";
+          fsType = "ext4";
+        };
+        services.fstrim.enable = true;
+
+        # Keep the same absolute library paths. rshared lets the container's
+        # .fuse submount propagate back here for WebDAV.
         systemd.services.vaultarr-media-bind = {
           after = [ "systemd-tmpfiles-setup.service" ];
+          unitConfig.RequiresMountsFor = [ mediaMount ];
           path = [ pkgs.util-linux ];
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
           };
           script = ''
+            mountpoint -q ${mediaMount}
             if ! mountpoint -q /media; then
               mount --bind ${state}/media /media
+              # Give /media its own peer group, separate from the underlying
+              # guest filesystem, before attaching the replacement cache.
+              mount --make-private /media
+            fi
+            if ! mountpoint -q /media/.cache; then
+              install -d -m 0750 -o 2000 -g 2000 ${mediaMount}/cache /media/.cache
+              mount --bind ${mediaMount}/cache /media/.cache
             fi
             mount --make-rshared /media
             # Publish both library roots even before Vaultarr has any titles.

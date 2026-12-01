@@ -56,6 +56,15 @@ let
     vaultarrStateOnPool = host.fileSystems."/data/state-store".fsType == "btrfs"
       && host.systemd.services.koch-vm-vaultarr.environment.NIX_DISK_IMAGE == "/data/state-store/vm/vaultarr/disk.qcow2"
       && builtins.elem "/data/state-store" host.systemd.services.koch-vm-vaultarr.unitConfig.RequiresMountsFor;
+    vaultarrMediaDiskOnPool = lib.any
+      (drive: drive.file == "/data/state-store/vm/vaultarr/media.ext4"
+        && drive.deviceExtraOpts.serial == "vaultarr-media"
+        && drive.driveExtraOpts.discard == "unmap")
+      vaultarr.virtualisation.qemu.drives
+      && vaultarr.fileSystems."/mnt/vaultarr-media".device == "/dev/disk/by-id/virtio-vaultarr-media"
+      && builtins.elem "/mnt/vaultarr-media" vaultarr.systemd.services.vaultarr-media-bind.unitConfig.RequiresMountsFor
+      && builtins.elem "vaultarr-media-bind.service" vaultarr.systemd.services.docker-vaultarr.requires
+      && vaultarr.koch-vm.backup.paths == [ "/data/backups/vms/vaultarr" ];
     vaultarrLocalImage = let share = vaultarr.virtualisation.sharedDirectories.vaultarr-images;
       in share.source == "/data/state-store/vm/vaultarr/images"
         && !share.writable

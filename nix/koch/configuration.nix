@@ -130,6 +130,19 @@ in
     requires = [ "koch-vaultarr-library-credential.service" ];
     after = [ "koch-vaultarr-library-credential.service" ];
     unitConfig.RequiresMountsFor = [ "/data/state-store" ];
+    serviceConfig.ExecStartPre = [
+      (pkgs.writeShellScript "prepare-vaultarr-media-disk" ''
+        set -eu
+        disk=${lib.escapeShellArg vaultarr.mediaDisk}
+        if ! test -e "$disk"; then
+          tmp=$(mktemp -- "$disk.XXXXXXXX")
+          trap 'rm -f -- "$tmp"' EXIT
+          truncate -s ${lib.escapeShellArg vaultarr.mediaDiskSize} "$tmp"
+          ${pkgs.e2fsprogs}/bin/mkfs.ext4 -F -T largefile -m 0 -E nodiscard "$tmp"
+          ln -T -- "$tmp" "$disk"
+        fi
+      '')
+    ];
   };
   systemd.services.koch-vm-jellyfin = {
     requires = [ "koch-vaultarr-library-credential.service" ];

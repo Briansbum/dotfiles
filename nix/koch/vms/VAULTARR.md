@@ -24,9 +24,10 @@ The build defaults to `~/devel/vaultarr-source-<revision>.tar.gz` and writes
 `vaultarr-<imageTag>.tar.gz` under `~/devel/vaultarr-images`. You can also pass
 `SOURCE.tar.gz OUTPUT_DIRECTORY` explicitly. Run the builder with a Docker
 socket you can access (`DOCKER_HOST` for rootless Docker). It verifies the
-upstream archive and applies `vaultarr-jellyfin-auth.patch` to a temporary copy.
-The patch uses the standard `Authorization` header for Jellyfin 12 and leaves
-Emby's authentication unchanged. The vendored working tree is not modified.
+upstream archive and applies the local patches to a temporary copy.
+`vaultarr-jellyfin-auth.patch` uses the standard `Authorization` header for
+Jellyfin 12 without changing Emby auth. `vaultarr-download-now.patch` adds
+on-demand local downloads. The upstream working tree is not modified.
 
 The staging script verifies Mandelbrot's `/mnt/state-store` is Koch's NFS
 export, then checks and publishes the archive to
@@ -40,17 +41,39 @@ local patch so the running guest doesn't reuse a cached image. On first boot che
 `journalctl -u koch-vm-vaultarr` and `curl -fsS http://127.0.0.1:2583/health`
 on Koch, then verify TLS and password login over the tailnet.
 
-## Data and backups
+## Media disk and offline playback
 
-The guest's sparse disk is `/data/state-store/vm/vaultarr/disk.qcow2`, on
-Koch's main Btrfs pool (`@state-store`). The VM requires that mount. Both
-`/var/lib/vaultarr/data` (SQLite and application state) and
-`/var/lib/vaultarr/media` (FUSE and media cache) are inside that disk, not on
-Koch's root filesystem. The container and its guest share the `/media` mount
-so the FUSE-backed library symlinks resolve inside the Vaultarr guest. A
+The VM keeps SQLite and application state on its existing `disk.qcow2`.
+Only `/media/.cache` uses a separate sparse 1 TiB disk at
+`/data/state-store/vm/vaultarr/media.ext4` on Koch's Btrfs pool. The dedicated
+ext4 filesystem supports sparse files and hole punching, and lets Vaultarr
+see the right capacity. The container won't start until this disk is mounted.
+
+The new cache starts empty. Nothing is copied from the old cache; it stays
+unused under `/var/lib/vaultarr/media/.cache` in the guest. The release clears
+stale cache counters without changing library entries, acquisition state or
+symlinks. Check `df -h /media/.cache` in the guest before cleaning up the old
+cache. Both the container and the guest still use `/media`, so Jellyfin paths
+don't change. A
 password-protected, read-only WebDAV service forwards only to Koch's loopback
 port `2584` and serves `movies` and `shows` to the Jellyfin guest. It does not
 export the raw cache or the database, and the library is not exported over NFS.
+
+After deploying, enable **Settings → Disk cache** and set **Cache limit (GB)**
+to **768** (Vaultarr treats this as GiB). This makes a 66.3 GiB movie eligible
+for full prefetch. On a library title page, use **Download now** for a movie or
+individual episode, **Download season** for the selected season, or **Download
+whole show**. Bulk requests cover the episodes currently in the library's
+acquisition scope; they don't change what Vaultarr searches for or subscribe
+to future episodes. Already-queued and fully cached files aren't queued again.
+
+Requests wait for the source to be ready and go ahead of ordinary background
+prefetch as slots open up. Playback, provider limits, and cache space still
+come first. Check for **On disk** before counting on offline playback: Jellyfin
+can list a title early and cached files aren't pinned against eviction. Watch
+free space on the host Btrfs pool too; the sparse image grows as files are written.
+
+## Backups
 
 The guest takes an online SQLite snapshot and stages it with the generated
 session signing key under `/data/backups/vms/vaultarr` on Koch. The regular

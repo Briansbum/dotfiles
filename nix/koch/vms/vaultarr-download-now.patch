@@ -1,0 +1,610 @@
+diff --git a/lib/vaultarr/cache/download_requests.ex b/lib/vaultarr/cache/download_requests.ex
+new file mode 100644
+index 0000000..a7759f3
+--- /dev/null
++++ b/lib/vaultarr/cache/download_requests.ex
+@@ -0,0 +1,129 @@
++defmodule Vaultarr.Cache.DownloadRequests do
++  @moduledoc """
++  One-shot requests for full local downloads. These do not change what the
++  library acquires or pin files against eviction after completion.
++  """
++
++  import Ecto.Query
++
++  alias Vaultarr.Library.Episode
++  alias Vaultarr.Library.Media
++  alias Vaultarr.Library.Season
++  alias Vaultarr.LRUCache
++  alias Vaultarr.Repo
++
++  @requestable ~w(wanted searching downloading slow_download available re_fetching)a
++
++  def requestable?(%{status: status}), do: status in @requestable
++
++  def on_disk?(%{cached_bytes: cached, file_size: size}), do: is_integer(size) and size > 0 and (cached || 0) >= size
++
++  def request(%Media{type: :movie, id: id}, :all) do
++    enqueue(from(m in Media, as: :file, where: m.id == ^id and m.type == :movie))
++  end
++
++  def request(%Media{type: :show, id: id}, scope) do
++    episodes =
++      from(e in Episode, as: :file, join: s in assoc(e, :season), where: s.media_id == ^id)
++
++    case scope do
++      :all -> enqueue(episodes)
++      {:season, number} when is_integer(number) -> enqueue(where(episodes, [_, s], s.season_number == ^number))
++      {:episode, id} -> request_episode(episodes, id)
++      _ -> 0
++    end
++  end
++
++  def request(_, _), do: 0
++
++  defp request_episode(episodes, id) do
++    case Ecto.UUID.cast(id) do
++      {:ok, id} -> enqueue(where(episodes, [file: e], e.id == ^id))
++      :error -> 0
++    end
++  end
++
++  defp enqueue(query) do
++    {count, _} =
++      query
++      |> where([file: f], f.status in @requestable and is_nil(f.cache_requested_at))
++      |> incomplete()
++      |> Repo.update_all(set: [cache_requested_at: DateTime.utc_now()])
++
++    count
++  end
++
++  # Keep explicit requests ahead of auto-prefetch without bypassing the
++  # scheduler's normal space, playback, queue and provider-pressure checks.
++  def work(kind, limit) do
++    movies =
++      from(m in Media,
++        as: :file,
++        where: m.type == :movie and not is_nil(m.torrent_id),
++        select: %{torrent_id: m.torrent_id, file_id: m.torbox_file_id, priority: 0, file_size: m.file_size}
++      )
++
++    episodes =
++      from(e in Episode,
++        as: :file,
++        join: s in Season,
++        on: s.id == e.season_id,
++        join: m in Media,
++        on: m.id == s.media_id,
++        where: not is_nil(coalesce(e.torrent_id, coalesce(s.torrent_id, m.torrent_id))),
++        select: %{
++          torrent_id: coalesce(e.torrent_id, coalesce(s.torrent_id, m.torrent_id)),
++          file_id: e.torbox_file_id,
++          priority: 0,
++          file_size: e.file_size
++        }
++      )
++
++    case kind do
++      "warm" ->
++        fetch(movies, episodes, &warm/1, limit)
++
++      "prefetch" ->
++        reserve = LRUCache.reserve_bytes()
++        fetch(movies, episodes, &prefetch(&1, reserve), limit)
++    end
++  end
++
++  defp fetch(movies, episodes, filter, limit) do
++    movies = movies |> ready() |> filter.() |> limit(^limit) |> Repo.all()
++
++    if length(movies) < limit do
++      episodes =
++        episodes
++        |> ready()
++        |> filter.()
++        |> order_by([e, s], [s.season_number, e.episode_number])
++        |> limit(^limit)
++        |> Repo.all()
++
++      movies ++ episodes
++    else
++      movies
++    end
++  end
++
++  defp ready(query) do
++    query
++    |> where([file: f], not is_nil(f.cache_requested_at))
++    |> where([file: f], f.status == :available and not is_nil(f.symlink_path) and not is_nil(f.torbox_file_id))
++    |> order_by([file: f], f.cache_requested_at)
++  end
++
++  defp warm(query), do: where(query, [file: f], is_nil(f.warmed_at))
++
++  defp prefetch(query, reserve) do
++    query
++    |> incomplete()
++    |> where([file: f], not is_nil(f.warmed_at) and is_nil(f.download_started_at))
++    |> where([file: f], f.file_size > 0 and f.file_size <= ^reserve)
++  end
++
++  defp incomplete(query) do
++    where(query, [file: f], is_nil(f.file_size) or f.file_size <= 0 or coalesce(f.cached_bytes, 0) < f.file_size)
++  end
++end
+diff --git a/lib/vaultarr/cache/scheduler.ex b/lib/vaultarr/cache/scheduler.ex
+index 00eae8b..09306c9 100644
+--- a/lib/vaultarr/cache/scheduler.ex
++++ b/lib/vaultarr/cache/scheduler.ex
+@@ -256,7 +256,7 @@ defmodule Vaultarr.Cache.Scheduler do
+           # will retry. Drop the reservations so the same items are offered
+           # again then, rather than being withheld until the TTL expires.
+           Logger.warning("Cache.Scheduler: #{kind} grant failed: #{inspect(reason)}")
+-          release(reserved_state, items)
++          release(reserved_state, kind, items)
+       end
+ 
+     {:noreply, state}
+@@ -404,7 +404,7 @@ defmodule Vaultarr.Cache.Scheduler do
+ 
+         {:error, reason} ->
+           Logger.warning("Cache.Scheduler: fallback #{kind} grant failed: #{inspect(reason)}")
+-          release(reserved, items)
++          release(reserved, kind, items)
+       end
+     end
+   end
+@@ -431,12 +431,13 @@ defmodule Vaultarr.Cache.Scheduler do
+       items =
+         kind
+         |> outstanding(limit + map_size(granted))
+-        |> Enum.reject(&Map.has_key?(granted, key_for(&1)))
++        |> Enum.reject(&Map.has_key?(granted, {kind, key_for(&1)}))
+         |> Enum.take(limit)
+         |> make_room(kind)
+ 
+       now = System.monotonic_time(:millisecond)
+-      granted = Enum.reduce(items, granted, &Map.put(&2, key_for(&1), now))
++      # A warm reservation must not delay the full download once the warm completes.
++      granted = Enum.reduce(items, granted, &Map.put(&2, {kind, key_for(&1)}, now))
+ 
+       {items, %{state | granted: granted}}
+     else
+@@ -547,13 +548,29 @@ defmodule Vaultarr.Cache.Scheduler do
+   # Ask for more than requested before filtering: the reserved set is invisible
+   # to the query, so asking for exactly `count` would return short whenever any
+   # of the top rows are already in flight.
+-  defp outstanding("warm", limit), do: query_outstanding_warm(limit)
+-  defp outstanding("prefetch", limit), do: query_outstanding_prefetch(limit)
++  @doc false
++  def outstanding(kind, limit) do
++    explicit = Vaultarr.Cache.DownloadRequests.work(kind, limit)
++
++    automatic =
++      if length(explicit) >= limit do
++        []
++      else
++        case kind do
++          "warm" -> query_outstanding_warm(limit)
++          "prefetch" -> query_outstanding_prefetch(limit)
++        end
++      end
++
++    (explicit ++ automatic)
++    |> Enum.uniq_by(&key_for/1)
++    |> Enum.take(limit)
++  end
+ 
+   defp key_for(item), do: {item.torrent_id, item.file_id}
+ 
+-  defp release(state, items) do
+-    %{state | granted: Map.drop(state.granted, Enum.map(items, &key_for/1))}
++  defp release(state, kind, items) do
++    %{state | granted: Map.drop(state.granted, Enum.map(items, &{kind, key_for(&1)}))}
+   end
+ 
+   defp sweep_expired(granted) do
+diff --git a/lib/vaultarr/library/episode.ex b/lib/vaultarr/library/episode.ex
+index 038d158..9643b82 100644
+--- a/lib/vaultarr/library/episode.ex
++++ b/lib/vaultarr/library/episode.ex
+@@ -77,6 +77,7 @@ defmodule Vaultarr.Library.Episode do
+     # NULL while holding real bytes. `LRUCache.db_usage_bytes/0` explains why that gap
+     # is deliberate and what breaks if it is closed.
+     field :cached_bytes, :integer, default: 0
++    field :cache_requested_at, :utc_datetime_usec
+     field :download_progress, :float
+     field :download_started_at, :utc_datetime_usec
+     # When the evictor reclaimed this episode down to its warm head and tail.
+@@ -150,6 +151,7 @@ defmodule Vaultarr.Library.Episode do
+       :local_file_path,
+       :file_size,
+       :cached_bytes,
++      :cache_requested_at,
+       :download_progress,
+       :download_started_at,
+       :cache_evicted_at,
+diff --git a/lib/vaultarr/library/media.ex b/lib/vaultarr/library/media.ex
+index 1307825..e1ad8e4 100644
+--- a/lib/vaultarr/library/media.ex
++++ b/lib/vaultarr/library/media.ex
+@@ -109,6 +109,7 @@ defmodule Vaultarr.Library.Media do
+     # NULL while holding real bytes. `LRUCache.db_usage_bytes/0` explains why that gap
+     # is deliberate and what breaks if it is closed.
+     field :cached_bytes, :integer, default: 0
++    field :cache_requested_at, :utc_datetime_usec
+     field :download_progress, :float
+     field :download_started_at, :utc_datetime_usec
+     # When the evictor reclaimed this film down to its warm head and tail.
+@@ -222,6 +223,7 @@ defmodule Vaultarr.Library.Media do
+       :local_file_path,
+       :file_size,
+       :cached_bytes,
++      :cache_requested_at,
+       :download_progress,
+       :download_started_at,
+       :cache_evicted_at,
+diff --git a/lib/vaultarr/lru_cache.ex b/lib/vaultarr/lru_cache.ex
+index ebe3a65..8fdde9d 100644
+--- a/lib/vaultarr/lru_cache.ex
++++ b/lib/vaultarr/lru_cache.ex
+@@ -200,7 +200,8 @@ defmodule Vaultarr.LRUCache do
+   end
+ 
+   defp filesystem_space_from_df do
+-    path = Config.get_settings().media_base_path || "/"
++    cache_dir = Vaultarr.MediaFiles.cache_dir()
++    path = if File.dir?(cache_dir), do: cache_dir, else: Config.get_settings().media_base_path || "/"
+ 
+     case System.cmd("df", ["-Pk", path], stderr_to_stdout: true) do
+       {output, 0} -> parse_df(output)
+diff --git a/lib/vaultarr/workers/prefetch_finalizer.ex b/lib/vaultarr/workers/prefetch_finalizer.ex
+index a5b2139..cdaa0e0 100644
+--- a/lib/vaultarr/workers/prefetch_finalizer.ex
++++ b/lib/vaultarr/workers/prefetch_finalizer.ex
+@@ -129,6 +129,7 @@ defmodule Vaultarr.Workers.PrefetchFinalizer do
+     {:ok, _} =
+       Library.update_media(media, %{
+         cached_bytes: cached_bytes,
++        cache_requested_at: nil,
+         download_started_at: nil,
+         download_progress: nil
+       })
+@@ -155,6 +156,7 @@ defmodule Vaultarr.Workers.PrefetchFinalizer do
+     {:ok, _} =
+       Library.update_episode(episode, %{
+         cached_bytes: cached_bytes,
++        cache_requested_at: nil,
+         download_started_at: nil,
+         download_progress: nil
+       })
+diff --git a/lib/vaultarr_web/components/media_components/season_detail.ex b/lib/vaultarr_web/components/media_components/season_detail.ex
+index 128338c..b53b07c 100644
+--- a/lib/vaultarr_web/components/media_components/season_detail.ex
++++ b/lib/vaultarr_web/components/media_components/season_detail.ex
+@@ -9,6 +9,8 @@ defmodule VaultarrWeb.MediaComponents.SeasonDetail do
+   import VaultarrWeb.FormatHelpers
+   import VaultarrWeb.MediaComponents, only: [status_badge: 1, still_url: 1]
+ 
++  alias Vaultarr.Cache.DownloadRequests
++
+   defp play_episode_dispatch(episode, media_id) do
+     Phoenix.LiveView.JS.navigate("/play/media/#{media_id}?ep=#{episode.id}")
+   end
+@@ -122,6 +124,21 @@ defmodule VaultarrWeb.MediaComponents.SeasonDetail do
+         </div>
+ 
+         <div class="flex items-center gap-2 shrink-0 self-center">
++          <button
++            :if={DownloadRequests.requestable?(episode)}
++            id={"download-episode-#{episode.id}"}
++            phx-click="download-now"
++            phx-value-scope="episode"
++            phx-value-id={episode.id}
++            disabled={DownloadRequests.on_disk?(episode) or not is_nil(episode.cache_requested_at)}
++            class="btn btn-ghost btn-xs"
++          >
++            {cond do
++              DownloadRequests.on_disk?(episode) -> "On disk"
++              episode.cache_requested_at -> "Queued"
++              true -> "Download now"
++            end}
++          </button>
+           <button
+             :if={episode_playable?(episode)}
+             phx-click={play_episode_dispatch(episode, @media_id)}
+diff --git a/lib/vaultarr_web/live/detail_live.ex b/lib/vaultarr_web/live/detail_live.ex
+index d6ec9cb..28147b7 100644
+--- a/lib/vaultarr_web/live/detail_live.ex
++++ b/lib/vaultarr_web/live/detail_live.ex
+@@ -20,6 +20,7 @@ defmodule VaultarrWeb.DetailLive do
+   import VaultarrWeb.StreamComponents, only: [sources_panel: 1]
+ 
+   alias Vaultarr.AcquireMode
++  alias Vaultarr.Cache.DownloadRequests
+   alias Vaultarr.CdnFuse
+   alias Vaultarr.Clients
+   alias Vaultarr.Config
+@@ -535,6 +536,32 @@ defmodule VaultarrWeb.DetailLive do
+     end
+   end
+ 
++  def handle_event("download-now", %{"scope" => scope} = params, socket) do
++    target =
++      case scope do
++        "all" -> :all
++        "season" -> {:season, socket.assigns.selected_season_number}
++        "episode" -> {:episode, params["id"]}
++        _ -> nil
++      end
++
++    socket =
++      if Config.get_settings().disk_cache_enabled do
++        case_result =
++          case DownloadRequests.request(socket.assigns.media, target) do
++            0 -> put_flash(socket, :info, "No additional files to queue for download.")
++            1 -> put_flash(socket, :info, "Queued 1 file for local download.")
++            count -> put_flash(socket, :info, "Queued #{count} items for local download.")
++          end
++
++        load_media(case_result)
++      else
++        put_flash(socket, :error, "Enable the disk cache in Settings before requesting downloads.")
++      end
++
++    {:noreply, socket}
++  end
++
+   def handle_event("toggle-watched", _params, socket) do
+     {:noreply, socket |> toggle_watched(socket.assigns.media) |> load_media()}
+   end
+@@ -1644,6 +1671,33 @@ defmodule VaultarrWeb.DetailLive do
+               </div>
+             </div>
+ 
++            <button
++              :if={@media.type == :movie and DownloadRequests.requestable?(@media)}
++              id="download-movie"
++              phx-click="download-now"
++              phx-value-scope="all"
++              disabled={DownloadRequests.on_disk?(@media) or not is_nil(@media.cache_requested_at)}
++              class="btn btn-outline gap-2"
++            >
++              <.icon name="hero-arrow-down-tray" class="h-5 w-5" />
++              {cond do
++                DownloadRequests.on_disk?(@media) -> "On disk"
++                @media.cache_requested_at -> "Download queued"
++                true -> "Download now"
++              end}
++            </button>
++
++            <button
++              :if={@media.type == :show and @media.status != :deleted and @media.seasons != []}
++              id="download-show"
++              phx-click="download-now"
++              phx-value-scope="all"
++              data-confirm="Queue the whole show for download? This includes episodes in the library, not future episodes."
++              class="btn btn-outline gap-2"
++            >
++              <.icon name="hero-arrow-down-tray" class="h-5 w-5" /> Download whole show
++            </button>
++
+             <%!-- "Have I seen this" is a viewing question, and it spent its life in the Manage
+             panel next to the acquisition settings, collapsed by default. Nobody found it. --%>
+             <button
+@@ -2482,6 +2536,16 @@ defmodule VaultarrWeb.DetailLive do
+               <span :if={!@watch_job} class="text-xs text-base-content/50">
+                 {season_watch_summary(episodes_for_season(@media.seasons, @selected_season_number))}
+               </span>
++              <button
++                :if={@media.status != :deleted}
++                id="download-season"
++                phx-click="download-now"
++                phx-value-scope="season"
++                data-confirm={"Queue season #{@selected_season_number} for download?"}
++                class="btn btn-outline btn-xs shrink-0"
++              >
++                Download season
++              </button>
+             </div>
+ 
+             <.episode_list
+diff --git a/priv/repo/migrations/20261201110100_add_cache_download_requests.exs b/priv/repo/migrations/20261201110100_add_cache_download_requests.exs
+new file mode 100644
+index 0000000..e85e423
+--- /dev/null
++++ b/priv/repo/migrations/20261201110100_add_cache_download_requests.exs
+@@ -0,0 +1,39 @@
++defmodule Vaultarr.Repo.Migrations.AddCacheDownloadRequests do
++  use Ecto.Migration
++
++  def up do
++    alter table(:media) do
++      add :cache_requested_at, :utc_datetime_usec
++    end
++
++    alter table(:episodes) do
++      add :cache_requested_at, :utc_datetime_usec
++    end
++
++    # Koch starts with a new empty cache. Don't carry over warm/complete
++    # markers, but leave acquisition state and generated library paths alone.
++    if System.get_env("VAULTARR_RESET_DISK_CACHE_ON_UPGRADE") == "true" do
++      execute("""
++      UPDATE media SET cached_bytes = 0, warmed_at = NULL, cache_evicted_at = NULL,
++        download_started_at = NULL, download_progress = NULL
++      WHERE type = 'movie' AND status = 'available'
++      """)
++
++      execute("""
++      UPDATE episodes SET cached_bytes = 0, warmed_at = NULL, cache_evicted_at = NULL,
++        download_started_at = NULL, download_progress = NULL
++      WHERE status = 'available'
++      """)
++    end
++  end
++
++  def down do
++    alter table(:media) do
++      remove :cache_requested_at
++    end
++
++    alter table(:episodes) do
++      remove :cache_requested_at
++    end
++  end
++end
+diff --git a/test/vaultarr/cache/download_requests_test.exs b/test/vaultarr/cache/download_requests_test.exs
+new file mode 100644
+index 0000000..70724a3
+--- /dev/null
++++ b/test/vaultarr/cache/download_requests_test.exs
+@@ -0,0 +1,104 @@
++defmodule Vaultarr.Cache.DownloadRequestsTest do
++  use Vaultarr.DataCase, async: false
++
++  alias Vaultarr.Cache.DownloadRequests
++  alias Vaultarr.Cache.Scheduler
++  alias Vaultarr.Library
++  alias Vaultarr.Workers.PrefetchFinalizer
++
++  test "a single episode request does not select another episode, season, or show" do
++    show = show(1)
++    one = episode(show, 1, 1)
++    two = episode(show, 1, 2)
++    three = episode(show, 2, 1)
++    other = episode(show(2), 1, 1)
++
++    assert DownloadRequests.request(show, {:episode, other.id}) == 0
++    assert DownloadRequests.request(show, {:episode, "junk"}) == 0
++    assert DownloadRequests.request(show, {:episode, two.id}) == 1
++    assert DownloadRequests.request(show, {:episode, two.id}) == 0
++    assert ids("prefetch") == [two.torrent_id]
++
++    assert DownloadRequests.request(show, {:season, 1}) == 1
++    assert ids("prefetch") == Enum.sort([one.torrent_id, two.torrent_id])
++
++    assert DownloadRequests.request(show, :all) == 1
++    assert ids("prefetch") == Enum.sort([one.torrent_id, two.torrent_id, three.torrent_id])
++  end
++
++  test "pending items wait for availability and warm before full download, even after eviction" do
++    show = show(1)
++    pending = episode(show, 1, 1, %{status: :wanted, warmed_at: nil, symlink_path: nil})
++    _ = episode(show, 1, 2, %{status: :skipped})
++    _ = episode(show, 1, 3, %{cached_bytes: 1_000_000})
++    assert DownloadRequests.request(show, :all) == 1
++    assert ids("warm") == []
++    assert ids("prefetch") == []
++
++    {:ok, pending} = Library.update_episode(pending, %{status: :available, symlink_path: "/test.mkv"})
++    assert ids("warm") == [pending.torrent_id]
++
++    {:ok, pending} =
++      Library.update_episode(pending, %{warmed_at: DateTime.utc_now(), cache_evicted_at: DateTime.utc_now()})
++
++    assert ids("warm") == []
++    assert ids("prefetch") == [pending.torrent_id]
++    assert :ok = PrefetchFinalizer.finalize_episode(pending.torrent_id, pending.torbox_file_id, 1_000_000)
++    assert is_nil(Library.get_episode!(pending.id).cache_requested_at)
++    assert ids("prefetch") == []
++  end
++
++  test "a movie request is one-shot and is offered ahead of background downloads" do
++    _ = movie(1, %{import_priority: -1})
++    manual = movie(2, %{import_priority: 2})
++    assert DownloadRequests.request(manual, :all) == 1
++    assert [%{torrent_id: tid}] = Scheduler.outstanding("prefetch", 1)
++    assert tid == manual.torrent_id
++    assert :ok = PrefetchFinalizer.finalize_movie(manual.torrent_id, manual.torbox_file_id, manual.file_size)
++    assert is_nil(Library.get_media(manual.id).cache_requested_at)
++    assert DownloadRequests.request(manual, :all) == 0
++  end
++
++  defp ids(kind) do
++    kind |> DownloadRequests.work(10) |> Enum.map(& &1.torrent_id) |> Enum.sort()
++  end
++
++  defp show(id) do
++    {:ok, show} = Library.create_media(%{title: "Show #{id}", tmdb_id: id, type: :show, import_priority: 2})
++    show
++  end
++
++  defp episode(show, season_number, number, attrs \\ %{}) do
++    {:ok, season} = Library.get_or_create_season(show.id, season_number)
++
++    defaults = %{
++      episode_number: number,
++      status: :available,
++      symlink_path: "/cache/show-#{show.tmdb_id}-#{season_number}-#{number}.mkv",
++      torrent_id: "ep-#{show.tmdb_id}-#{season_number}-#{number}",
++      torbox_file_id: number,
++      file_size: 1_000_000,
++      warmed_at: DateTime.utc_now()
++    }
++
++    {:ok, episode} = Library.upsert_episode(season.id, Map.merge(defaults, attrs))
++    episode
++  end
++
++  defp movie(id, attrs) do
++    defaults = %{
++      title: "Movie #{id}",
++      tmdb_id: id,
++      type: :movie,
++      status: :available,
++      symlink_path: "/cache/movie-#{id}.mkv",
++      torrent_id: "movie-#{id}",
++      torbox_file_id: id,
++      file_size: 1_000_000,
++      warmed_at: DateTime.utc_now()
++    }
++
++    {:ok, movie} = Library.create_media(Map.merge(defaults, attrs))
++    movie
++  end
++end
+diff --git a/test/vaultarr_web/live/detail_live_test.exs b/test/vaultarr_web/live/detail_live_test.exs
+index 6427d72..c3028f6 100644
+--- a/test/vaultarr_web/live/detail_live_test.exs
++++ b/test/vaultarr_web/live/detail_live_test.exs
+@@ -47,6 +47,38 @@ defmodule VaultarrWeb.DetailLiveTest do
+     assert html =~ "2021"
+   end
+ 
++  test "download now queues a movie even before it is available", %{conn: conn} do
++    {:ok, _} = Vaultarr.Config.update_disk_cache(%{disk_cache_enabled: true})
++    {:ok, movie} = Library.create_media(%{title: "Dune", tmdb_id: 438_631, type: :movie})
++    {:ok, view, _html} = live(conn, ~p"/media/#{movie.id}")
++
++    assert view |> element("#download-movie", "Download now") |> render_click() =~ "Download queued"
++    assert Library.get_media(movie.id).cache_requested_at
++  end
++
++  test "the download buttons target the current episode, season, or whole show", %{conn: conn} do
++    {:ok, _} = Vaultarr.Config.update_disk_cache(%{disk_cache_enabled: true})
++    {:ok, show} = Library.create_media(%{title: "Download Show", tmdb_id: 700_300, type: :show})
++    {:ok, first} = Library.get_or_create_season(show.id, 1)
++    {:ok, second} = Library.get_or_create_season(show.id, 2)
++    {:ok, one} = Library.upsert_episode(first.id, %{episode_number: 1, status: :wanted})
++    {:ok, two} = Library.upsert_episode(first.id, %{episode_number: 2, status: :wanted})
++    {:ok, three} = Library.upsert_episode(second.id, %{episode_number: 1, status: :wanted})
++    {:ok, view, _html} = live(conn, ~p"/media/#{show.id}")
++
++    view |> element("#download-episode-#{two.id}") |> render_click()
++    assert Library.get_episode!(two.id).cache_requested_at
++    refute Library.get_episode!(one.id).cache_requested_at
++    refute Library.get_episode!(three.id).cache_requested_at
++
++    view |> element("#download-season") |> render_click()
++    assert Library.get_episode!(one.id).cache_requested_at
++    refute Library.get_episode!(three.id).cache_requested_at
++
++    view |> element("#download-show") |> render_click()
++    assert Library.get_episode!(three.id).cache_requested_at
++  end
++
+   test "shows the rest of a film's collection", %{conn: conn} do
+     stub(TMDBMock, :get_movie, fn 438_700 ->
+       {:ok,

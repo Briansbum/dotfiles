@@ -43,9 +43,10 @@ Koch forwards the WebDAV port on loopback only. The raw cache and app database
 are not exported. Vaultarr must have a working FUSE mount and some titles
 available before testing playback.
 
-Turn off real-time monitoring, loudness analysis, chapter image and trickplay
-extraction for these libraries. Let Vaultarr trigger targeted refreshes once
-it is connected to Jellyfin.
+Turn off real-time monitoring, chapter image extraction, and trickplay for
+these libraries. Jellyfin's web UI only shows **Enable LUFS scan** for Music
+libraries, even though Vaultarr checks the underlying flag on all libraries.
+Let Vaultarr trigger targeted refreshes once it is connected to Jellyfin.
 
 The official **Webhook** plugin is installed by Nix at service startup. Its
 destination and events are not configured automatically. Set those in

@@ -35,7 +35,9 @@ cleanup() {
 trap cleanup EXIT
 
 tar --extract --gzip --file "$src" --directory "$work" --strip-components=1 --no-same-owner
-patch --batch --forward --fuzz=0 -d "$work" -p1 < "$here/vaultarr-jellyfin-auth.patch"
+for local_patch in vaultarr-jellyfin-auth.patch vaultarr-download-now.patch; do
+  patch --batch --forward --fuzz=0 -d "$work" -p1 < "$here/$local_patch"
+done
 # Upstream's Dockerfile copies these build metadata files into the release.
 printf '%s\n' "$revision" > "$work/GIT_SHA"
 printf '%s\n' main > "$work/GIT_BRANCH"

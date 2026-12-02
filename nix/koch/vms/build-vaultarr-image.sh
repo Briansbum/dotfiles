@@ -6,18 +6,18 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 settings="$here/vaultarr-settings.nix"
 revision=$(nix eval --raw --file "$settings" revision)
 image_tag=$(nix eval --raw --file "$settings" imageTag)
-source_sha256=$(nix eval --raw --file "$settings" sourceSha256)
-case $# in
-  0) src="$HOME/devel/vaultarr-source-$revision.tar.gz"; out="$HOME/devel/vaultarr-images" ;;
-  2) src=$1; out=$2 ;;
-  *) echo "Usage: bash $0 [SOURCE.tar.gz OUTPUT_DIRECTORY]" >&2; exit 2 ;;
-esac
+source_branch=$(nix eval --raw --file "$settings" sourceBranch)
+if (( $# > 2 )); then
+  echo "Usage: bash $0 [VAULTARR_CHECKOUT [OUTPUT_DIRECTORY]]" >&2
+  exit 2
+fi
+src=${1:-$HOME/devel/vaultarr}
+out=${2:-$HOME/devel/vaultarr-images}
 image="vaultarr-local:$image_tag"
 archive="$out/vaultarr-$image_tag.tar.gz"
 
-actual=$(sha256sum < "$src")
-if [[ ${actual%% *} != "$source_sha256" ]]; then
-  echo "Wrong Vaultarr source archive for revision $revision" >&2
+if ! git -C "$src" cat-file -e "$revision^{commit}" 2>/dev/null; then
+  echo "Pinned Vaultarr commit $revision is not available in $src" >&2
   exit 1
 fi
 mkdir -p -- "$out"
@@ -34,13 +34,11 @@ cleanup() {
 }
 trap cleanup EXIT
 
-tar --extract --gzip --file "$src" --directory "$work" --strip-components=1 --no-same-owner
-for local_patch in vaultarr-jellyfin-auth.patch vaultarr-download-now.patch; do
-  patch --batch --forward --fuzz=0 -d "$work" -p1 < "$here/$local_patch"
-done
-# Upstream's Dockerfile copies these build metadata files into the release.
+# Build only the pinned commit, independent of the working tree and current branch.
+git -C "$src" archive --format=tar "$revision" | tar --extract --directory "$work" --no-same-owner
+# The Dockerfile copies these build metadata files into the release.
 printf '%s\n' "$revision" > "$work/GIT_SHA"
-printf '%s\n' main > "$work/GIT_BRANCH"
+printf '%s\n' "$source_branch" > "$work/GIT_BRANCH"
 docker build --platform linux/amd64 --tag "$image" "$work"
 
 tmp=$(mktemp -- "$out/.vaultarr-image.XXXXXXXX")

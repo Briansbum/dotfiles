@@ -7,27 +7,21 @@ in Vaultarr's settings.
 
 ## Build and stage the image before deploying
 
-Download the pinned revision's `.tar.gz` from the private code host in a
-signed-in browser. The revision and expected SHA-256 are in
-[`vaultarr-settings.nix`](vaultarr-settings.nix). For the current revision:
-
-<https://code.jamey.stream/jamey/vaultarr/archive/3d95e672ca44e966ead67a1824d92703397b184e.tar.gz>
-
-On Mandelbrot, from the dotfiles root, build and stage with:
+The Vaultarr checkout must contain the commit pinned in
+[`vaultarr-settings.nix`](vaultarr-settings.nix). The `koch-incoming` branch
+contains the Jellyfin authentication, on-demand downloads, and Incoming
+activity changes. On Mandelbrot, from the dotfiles root, build and stage with:
 
 ```bash
 bash nix/koch/vms/build-vaultarr-image.sh
 bash nix/koch/vms/stage-vaultarr-image.sh
 ```
 
-The build defaults to `~/devel/vaultarr-source-<revision>.tar.gz` and writes
-`vaultarr-<imageTag>.tar.gz` under `~/devel/vaultarr-images`. You can also pass
-`SOURCE.tar.gz OUTPUT_DIRECTORY` explicitly. Run the builder with a Docker
-socket you can access (`DOCKER_HOST` for rootless Docker). It verifies the
-upstream archive and applies the local patches to a temporary copy.
-`vaultarr-jellyfin-auth.patch` uses the standard `Authorization` header for
-Jellyfin 12 without changing Emby auth. `vaultarr-download-now.patch` adds
-on-demand local downloads. The upstream working tree is not modified.
+The build defaults to `~/devel/vaultarr` and writes `vaultarr-<imageTag>.tar.gz`
+under `~/devel/vaultarr-images`. You can pass `VAULTARR_CHECKOUT OUTPUT_DIRECTORY`
+explicitly. Run the builder with a Docker socket you can access (`DOCKER_HOST`
+for rootless Docker). It builds a Git archive of the pinned commit, so the
+checked-out branch and uncommitted changes do not affect the image.
 
 The staging script verifies Mandelbrot's `/mnt/state-store` is Koch's NFS
 export, then checks and publishes the archive to
@@ -35,9 +29,8 @@ export, then checks and publishes the archive to
 Pass the image output directory as its first argument if you changed it.
 
 **Stage before deploying Koch.** The guest loads the selected image by
-`imageTag` and never pulls from a registry. When changing the source, update the
-revision and source hash together. Bump the `imageTag` suffix when changing the
-local patch so the running guest doesn't reuse a cached image. On first boot check
+`imageTag` and never pulls from a registry. To release new source, update
+`revision`; the image tag follows the commit. On first boot check
 `journalctl -u koch-vm-vaultarr` and `curl -fsS http://127.0.0.1:2583/health`
 on Koch, then verify TLS and password login over the tailnet.
 

@@ -9,13 +9,14 @@
       "locked": {
         "lastModified": 1783525939,
         "narHash": "sha256-tCu1HnvTESdMNq+2OTKYGzM5jlT/5juydKDkWTQSj04=",
-        "ref": "refs/heads/main",
+        "ref": "main",
         "rev": "12439e92a012da7dea12a11a7ad12fee18285f1a",
         "revCount": 16,
         "type": "git",
         "url": "ssh://git@github.com/Briansbum/chorcy.git"
       },
       "original": {
+        "ref": "main",
         "type": "git",
         "url": "ssh://git@github.com/Briansbum/chorcy.git"
       }

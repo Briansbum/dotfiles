@@ -39,7 +39,7 @@
     };
 
     chorcy = {
-      url = "git+ssh://git@github.com/Briansbum/chorcy.git";
+      url = "git+ssh://git@github.com/Briansbum/chorcy.git?ref=main";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };

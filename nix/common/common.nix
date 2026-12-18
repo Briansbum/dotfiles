@@ -9,7 +9,6 @@
   # Common packages that should be available on all systems
   home.packages = with pkgs; [
     autojump
-    flyctl
     kubeswitch
     age-plugin-yubikey
     zk

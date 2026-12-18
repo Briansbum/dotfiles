@@ -153,8 +153,6 @@
       "helm-docs"
       "terraformer" # If not available in nixpkgs
       "kubelogin" # Azure kubelogin from tap
-      "azure-cli"
-
     ];
 
     # GUI Applications (Casks)

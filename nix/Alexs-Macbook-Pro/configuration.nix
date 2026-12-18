@@ -163,6 +163,7 @@
       "container"
       "ghostty"
       "k6-studio"
+      "postman"
       "spotify"
       "visual-studio-code"
     ];
